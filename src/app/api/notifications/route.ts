@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin, requireSession, errorResponse } from "@/lib/apiAuth";
 import dbConnect from "@/lib/mongodb";
 import Notification from "@/models/Notification";
 
+// Depends on live data: never run at build time.
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireSession();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const { searchParams } = new URL(request.url);
@@ -30,6 +37,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAdmin();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const body = await request.json();
@@ -38,10 +48,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(notification, { status: 201 });
   } catch (error) {
-    console.error("Error creating notification:", error);
-    return NextResponse.json(
-      { error: "Failed to create notification" },
-      { status: 500 }
-    );
+    return errorResponse(error, "Failed to create notification");
   }
 }

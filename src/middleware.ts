@@ -1,21 +1,16 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
+import { getHomeForRole } from "@/components/navLinks";
 
 export default withAuth(
   function middleware(req) {
     const { pathname } = req.nextUrl;
-    const token = req.nextauth.token;
+    const home = getHomeForRole(req.nextauth.token?.role);
 
-    if (pathname.startsWith("/admin") && token?.role !== "admin") {
-      return NextResponse.redirect(new URL("/auth/login", req.url));
-    }
-
-    if (pathname.startsWith("/member") && token?.role !== "member") {
-      return NextResponse.redirect(new URL("/auth/login", req.url));
-    }
-
-    if (pathname.startsWith("/user") && token?.role !== "user") {
-      return NextResponse.redirect(new URL("/auth/login", req.url));
+    // Signed in, but in another role's area: send them to their own dashboard
+    // rather than back to the login page.
+    if (pathname.split("/")[1] !== home.split("/")[1]) {
+      return NextResponse.redirect(new URL(home, req.url));
     }
 
     return NextResponse.next();
@@ -23,6 +18,9 @@ export default withAuth(
   {
     callbacks: {
       authorized: ({ token }) => !!token,
+    },
+    pages: {
+      signIn: "/auth/login",
     },
   }
 );

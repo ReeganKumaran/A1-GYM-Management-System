@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
+import { requireAdmin } from "@/lib/apiAuth";
 import Member from "@/models/Member";
 import Bill from "@/models/Bill";
 
+// Depends on live data: never run at build time.
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAdmin();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const { searchParams } = new URL(request.url);

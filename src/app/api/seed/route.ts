@@ -3,6 +3,9 @@ import bcrypt from "bcryptjs";
 import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
 
+// Never run at build time: this handler writes to the database.
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     await dbConnect();

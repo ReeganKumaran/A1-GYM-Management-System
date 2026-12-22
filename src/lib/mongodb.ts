@@ -1,11 +1,5 @@
 import mongoose from "mongoose";
 
-const MONGODB_URI = process.env.MONGODB_URI!;
-
-if (!MONGODB_URI) {
-  throw new Error("Please define the MONGODB_URI environment variable in .env.local");
-}
-
 interface MongooseCache {
   conn: typeof mongoose | null;
   promise: Promise<typeof mongoose> | null;
@@ -28,10 +22,20 @@ async function dbConnect(): Promise<typeof mongoose> {
   }
 
   if (!cached.promise) {
-    cached.promise = mongoose.connect(MONGODB_URI).then((mongoose) => mongoose);
+    const uri = process.env.MONGODB_URI;
+    if (!uri) {
+      throw new Error("Please define the MONGODB_URI environment variable in .env.local");
+    }
+    cached.promise = mongoose.connect(uri);
   }
 
-  cached.conn = await cached.promise;
+  try {
+    cached.conn = await cached.promise;
+  } catch (error) {
+    // Forget the failed attempt so the next request can reconnect.
+    cached.promise = null;
+    throw error;
+  }
   return cached.conn;
 }
 

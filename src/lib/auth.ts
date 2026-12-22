@@ -42,18 +42,24 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Please provide email and password");
         }
 
-        await dbConnect();
-
-        const user = await User.findOne({ email: credentials.email.toLowerCase() });
+        let user;
+        try {
+          await dbConnect();
+          user = await User.findOne({ email: credentials.email.trim().toLowerCase() });
+        } catch (error) {
+          // NextAuth shows thrown messages to the user, so keep database details out.
+          console.error("Sign in failed:", error);
+          throw new Error("Sign in is temporarily unavailable. Please try again later.");
+        }
 
         if (!user) {
-          throw new Error("No account found with this email");
+          throw new Error("Invalid email or password");
         }
 
         const isPasswordValid = await bcrypt.compare(credentials.password, user.password);
 
         if (!isPasswordValid) {
-          throw new Error("Invalid password");
+          throw new Error("Invalid email or password");
         }
 
         return {

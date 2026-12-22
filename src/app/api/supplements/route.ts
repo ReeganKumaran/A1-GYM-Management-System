@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin, errorResponse, isValidObjectId } from "@/lib/apiAuth";
 import dbConnect from "@/lib/mongodb";
 import Supplement from "@/models/Supplement";
+
+// Depends on live data: never run at build time.
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
@@ -28,6 +32,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAdmin();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const body = await request.json();
@@ -36,16 +43,15 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(supplement, { status: 201 });
   } catch (error) {
-    console.error("Error creating supplement:", error);
-    return NextResponse.json(
-      { error: "Failed to create supplement" },
-      { status: 500 }
-    );
+    return errorResponse(error, "Failed to create supplement");
   }
 }
 
 export async function PUT(request: NextRequest) {
   try {
+    const auth = await requireAdmin();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const { searchParams } = new URL(request.url);
@@ -56,6 +62,10 @@ export async function PUT(request: NextRequest) {
         { error: "Supplement ID is required" },
         { status: 400 }
       );
+    }
+
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: "Invalid Supplement ID" }, { status: 400 });
     }
 
     const body = await request.json();
@@ -74,16 +84,15 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json(supplement, { status: 200 });
   } catch (error) {
-    console.error("Error updating supplement:", error);
-    return NextResponse.json(
-      { error: "Failed to update supplement" },
-      { status: 500 }
-    );
+    return errorResponse(error, "Failed to update supplement");
   }
 }
 
 export async function DELETE(request: NextRequest) {
   try {
+    const auth = await requireAdmin();
+    if (auth.response) return auth.response;
+
     await dbConnect();
 
     const { searchParams } = new URL(request.url);
@@ -94,6 +103,10 @@ export async function DELETE(request: NextRequest) {
         { error: "Supplement ID is required" },
         { status: 400 }
       );
+    }
+
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: "Invalid Supplement ID" }, { status: 400 });
     }
 
     const supplement = await Supplement.findByIdAndDelete(id);
@@ -110,10 +123,6 @@ export async function DELETE(request: NextRequest) {
       { status: 200 }
     );
   } catch (error) {
-    console.error("Error deleting supplement:", error);
-    return NextResponse.json(
-      { error: "Failed to delete supplement" },
-      { status: 500 }
-    );
+    return errorResponse(error, "Failed to delete supplement");
   }
 }
