@@ -1,158 +1,85 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import DashboardLayout from "@/components/DashboardLayout";
-import MemberForm from "@/components/MemberForm";
+import MemberForm, { type MemberFormData } from "@/components/MemberForm";
+import { ErrorState, LoadingState, PageHeader } from "@/components/ui";
+import { apiFetch, getErrorMessage } from "@/lib/api";
 
 interface Package {
   _id: string;
   name: string;
 }
 
-interface MemberData {
+interface Member extends Omit<MemberFormData, "packageId"> {
   _id: string;
-  name: string;
-  email: string;
-  phone: string;
-  address: string;
-  emergencyContact: string;
-  packageId: string;
-  status: string;
-}
-
-interface MemberFormData {
-  name: string;
-  email: string;
-  phone: string;
-  address: string;
-  emergencyContact: string;
-  packageId: string;
-  status: string;
+  packageId?: Package | null;
 }
 
 export default function EditMemberPage() {
-  const params = useParams();
+  const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const memberId = params.id as string;
 
-  const [member, setMember] = useState<MemberData | null>(null);
+  const [member, setMember] = useState<Member | null>(null);
   const [packages, setPackages] = useState<Package[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetchData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberId]);
-
-  async function fetchData() {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
     try {
-      setLoading(true);
-      const [memberRes, packagesRes] = await Promise.all([
-        fetch(`/api/members/${memberId}`),
-        fetch("/api/packages"),
+      const [memberData, packagesData] = await Promise.all([
+        apiFetch<Member>(`/api/members/${id}`),
+        apiFetch<Package[]>("/api/packages"),
       ]);
-
-      if (!memberRes.ok) throw new Error("Failed to fetch member");
-      if (!packagesRes.ok) throw new Error("Failed to fetch packages");
-
-      const memberData = await memberRes.json();
-      const packagesData = await packagesRes.json();
-
-      const memberObj = memberData.member || memberData;
-      const packagesArr = Array.isArray(packagesData)
-        ? packagesData
-        : packagesData.packages || [];
-
-      // Normalize packageId to string
-      if (memberObj.packageId && typeof memberObj.packageId === "object") {
-        memberObj.packageId = memberObj.packageId._id;
-      }
-
-      setMember(memberObj);
-      setPackages(packagesArr);
+      setMember(memberData);
+      setPackages(packagesData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      setError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }
+  }, [id]);
 
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Errors are shown inside the form by MemberForm.
   async function handleSubmit(data: MemberFormData) {
-    const res = await fetch(`/api/members/${memberId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.message || "Failed to update member");
-    }
-
+    await apiFetch(`/api/members/${id}`, { method: "PUT", body: data });
     router.push("/admin/members");
-  }
-
-  if (loading) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="w-8 h-8 border-4 border-orange-500/30 border-t-orange-500 rounded-full animate-spin" />
-        </div>
-      </DashboardLayout>
-    );
-  }
-
-  if (error || !member) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-center">
-            <p className="text-red-400 text-lg mb-4">{error || "Member not found"}</p>
-            <button
-              onClick={() => router.push("/admin/members")}
-              className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors"
-            >
-              Back to Members
-            </button>
-          </div>
-        </div>
-      </DashboardLayout>
-    );
   }
 
   return (
     <DashboardLayout>
       <div className="space-y-6 max-w-3xl">
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => router.push("/admin/members")}
-            className="text-gray-400 hover:text-white transition-colors"
-          >
-            &larr; Back
-          </button>
-          <div>
-            <h1 className="text-2xl font-bold text-white">Edit Member</h1>
-            <p className="text-gray-400 mt-1">Update information for {member.name}</p>
-          </div>
-        </div>
+        <Link
+          href="/admin/members"
+          className="inline-block text-sm text-gray-400 hover:text-white transition-colors"
+        >
+          <span aria-hidden="true">&larr;</span> Back to members
+        </Link>
 
-        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
-          <MemberForm
-            initialData={{
-              name: member.name,
-              email: member.email,
-              phone: member.phone,
-              address: member.address,
-              emergencyContact: member.emergencyContact,
-              packageId: member.packageId,
-              status: member.status,
-            }}
-            packages={packages}
-            onSubmit={handleSubmit}
-          />
-        </div>
+        {loading ? (
+          <LoadingState label="Loading member..." />
+        ) : error || !member ? (
+          <ErrorState message={error || "Member not found"} onRetry={load} />
+        ) : (
+          <>
+            <PageHeader title="Edit Member" description={`Update information for ${member.name}`} />
+            <div className="bg-gray-900 rounded-xl border border-gray-800 p-4 sm:p-6">
+              <MemberForm
+                initialData={{ ...member, packageId: member.packageId?._id }}
+                packages={packages}
+                onSubmit={handleSubmit}
+              />
+            </div>
+          </>
+        )}
       </div>
     </DashboardLayout>
   );

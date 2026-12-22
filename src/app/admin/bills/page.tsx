@@ -1,349 +1,431 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import BillCard from "@/components/BillCard";
+import {
+  Alert,
+  EmptyState,
+  ErrorState,
+  FilterTabs,
+  LoadingState,
+  PageHeader,
+  Spinner,
+  StatusBadge,
+  editButton,
+  inputClasses,
+  labelClasses,
+  primaryButton,
+  secondaryButton,
+  successButton,
+} from "@/components/ui";
+import { apiFetch, getErrorMessage } from "@/lib/api";
+import {
+  formatCurrency,
+  formatDate,
+  formatDueDate,
+  formatLabel,
+  getBillStatus,
+  getMemberId,
+  getMemberName,
+  type BillStatus,
+} from "@/lib/format";
 
 interface Member {
   _id: string;
   name: string;
+  email: string;
 }
 
 interface Bill {
   _id: string;
-  memberId: { _id?: string; name?: string } | string;
+  memberId: { _id: string; name: string } | string | null;
   amount: number;
   date: string;
   dueDate: string;
   description: string;
-  status: "paid" | "pending" | "overdue";
-  paymentMethod: string;
+  status: BillStatus;
+  paymentMethod?: string;
 }
+
+type StatusFilter = "all" | BillStatus;
+const FILTERS: StatusFilter[] = ["all", "paid", "pending", "overdue"];
+const PAYMENT_METHODS = ["cash", "card", "upi", "bank_transfer", "other"];
+const COLUMNS = ["Member", "Amount", "Description", "Date", "Due Date", "Status", "Actions"];
+
+const emptyForm = {
+  memberId: "",
+  amount: "",
+  description: "",
+  dueDate: "",
+  paymentMethod: "cash",
+  status: "pending",
+};
 
 export default function BillsPage() {
   const [bills, setBills] = useState<Bill[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+  const [filter, setFilter] = useState<StatusFilter>("all");
+  const [formData, setFormData] = useState(emptyForm);
 
-  const [formData, setFormData] = useState({
-    memberId: "",
-    amount: "",
-    description: "",
-    dueDate: "",
-    paymentMethod: "cash",
-  });
-
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  async function fetchData() {
+  const load = useCallback(async () => {
+    setLoadError("");
     try {
-      setLoading(true);
-      const [billsRes, membersRes] = await Promise.all([
-        fetch("/api/bills"),
-        fetch("/api/members"),
+      const [billsData, membersData] = await Promise.all([
+        apiFetch<Bill[]>("/api/bills"),
+        apiFetch<Member[]>("/api/members"),
       ]);
-
-      if (!billsRes.ok || !membersRes.ok) throw new Error("Failed to fetch data");
-
-      const billsData = await billsRes.json();
-      const membersData = await membersRes.json();
-
-      setBills(Array.isArray(billsData) ? billsData : billsData.bills || []);
-      setMembers(
-        Array.isArray(membersData) ? membersData : membersData.members || []
-      );
+      setBills(billsData);
+      setMembers(membersData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      setLoadError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  function handleChange(e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
+    const { name, value } = e.target;
+    setFormData((prev) => ({ ...prev, [name]: value }));
   }
 
   async function handleCreateBill(e: React.FormEvent) {
     e.preventDefault();
-    if (!formData.memberId || !formData.amount || !formData.description || !formData.dueDate) return;
-
+    setError("");
+    setNotice("");
+    setSubmitting(true);
     try {
-      setSubmitting(true);
-      const res = await fetch("/api/bills", {
+      await apiFetch("/api/bills", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          memberId: formData.memberId,
-          amount: parseFloat(formData.amount),
-          description: formData.description,
-          dueDate: formData.dueDate,
-          paymentMethod: formData.paymentMethod,
-        }),
+        body: { ...formData, amount: parseFloat(formData.amount) },
       });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.message || "Failed to create bill");
-      }
-
-      setFormData({ memberId: "", amount: "", description: "", dueDate: "", paymentMethod: "cash" });
+      setFormData(emptyForm);
       setShowForm(false);
-      fetchData();
+      setNotice("Bill created.");
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create bill");
+      setError(getErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
   }
 
-  function formatDate(dateStr: string): string {
-    return new Date(dateStr).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  }
-
-  function formatCurrency(amount: number): string {
-    return "$" + amount.toLocaleString("en-US", { minimumFractionDigits: 2 });
-  }
-
-  function getMemberName(memberId: Bill["memberId"]): string {
-    if (typeof memberId === "object" && memberId?.name) return memberId.name;
-    if (typeof memberId === "string") {
-      const found = members.find((m) => m._id === memberId);
-      return found ? found.name : memberId;
+  async function handleSetStatus(bill: Bill, status: BillStatus) {
+    setError("");
+    setNotice("");
+    setUpdatingId(bill._id);
+    try {
+      const updated = await apiFetch<Bill>(`/api/bills?id=${bill._id}`, {
+        method: "PUT",
+        body: { status },
+      });
+      setBills((prev) => prev.map((b) => (b._id === updated._id ? updated : b)));
+      setNotice(
+        `Bill for ${getMemberName(updated.memberId)} marked as ${
+          status === "paid" ? "paid" : "unpaid"
+        }.`
+      );
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setUpdatingId(null);
     }
-    return "Unknown";
   }
 
-  function toBillCardData(bill: Bill) {
-    return {
-      memberId: typeof bill.memberId === "object" ? (bill.memberId?._id || "") : bill.memberId,
-      amount: bill.amount,
-      date: bill.date,
-      dueDate: bill.dueDate,
-      description: bill.description,
-      status: bill.status,
-      paymentMethod: bill.paymentMethod || "N/A",
-    };
+  function renderStatusAction(bill: Bill) {
+    const paid = bill.status === "paid";
+    const busy = updatingId === bill._id;
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => handleSetStatus(bill, paid ? "pending" : "paid")}
+        aria-label={`Mark ${bill.description} for ${getMemberName(bill.memberId)} as ${
+          paid ? "unpaid" : "paid"
+        }`}
+        className={`${paid ? editButton : successButton} whitespace-nowrap`}
+      >
+        {busy && <Spinner className="w-3 h-3 border-2" />}
+        {paid ? "Mark unpaid" : "Mark paid"}
+      </button>
+    );
   }
-
-  const inputClasses =
-    "w-full px-4 py-2.5 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500 transition-colors";
-  const labelClasses = "block text-sm font-medium text-gray-300 mb-1.5";
 
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="w-8 h-8 border-4 border-orange-500/30 border-t-orange-500 rounded-full animate-spin" />
-        </div>
+        <LoadingState label="Loading bills..." />
       </DashboardLayout>
     );
   }
 
+  if (loadError) {
+    return (
+      <DashboardLayout>
+        <ErrorState message={loadError} onRetry={load} />
+      </DashboardLayout>
+    );
+  }
+
+  // Pending bills past their due date are shown as overdue.
+  const billsWithStatus = bills.map((bill) => ({ ...bill, status: getBillStatus(bill) }));
+  const visibleBills =
+    filter === "all" ? billsWithStatus : billsWithStatus.filter((b) => b.status === filter);
+
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-white">Bills Management</h1>
-            <p className="text-gray-400 mt-1">{bills.length} total bills</p>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="flex bg-gray-800 rounded-lg p-1">
+        <PageHeader
+          title="Bills Management"
+          description={`${bills.length} total ${bills.length === 1 ? "bill" : "bills"}`}
+        >
+          <div className="flex bg-gray-800 rounded-lg p-1" role="group" aria-label="View mode">
+            {(["table", "cards"] as const).map((mode) => (
               <button
-                onClick={() => setViewMode("table")}
-                className={`px-3 py-1 text-sm rounded-md transition-colors ${
-                  viewMode === "table"
-                    ? "bg-orange-500 text-white"
-                    : "text-gray-400 hover:text-white"
+                key={mode}
+                type="button"
+                aria-pressed={viewMode === mode}
+                onClick={() => setViewMode(mode)}
+                className={`px-3 py-1.5 text-sm rounded-md capitalize transition-colors ${
+                  viewMode === mode
+                    ? "bg-orange-500 text-gray-950 font-medium"
+                    : "text-gray-300 hover:text-white"
                 }`}
               >
-                Table
+                {mode}
               </button>
-              <button
-                onClick={() => setViewMode("cards")}
-                className={`px-3 py-1 text-sm rounded-md transition-colors ${
-                  viewMode === "cards"
-                    ? "bg-orange-500 text-white"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                Cards
-              </button>
-            </div>
-            <button
-              onClick={() => setShowForm(!showForm)}
-              className="px-4 py-2.5 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-medium"
-            >
-              {showForm ? "Cancel" : "+ Create Bill"}
-            </button>
+            ))}
           </div>
-        </div>
+          <button
+            type="button"
+            aria-expanded={showForm}
+            onClick={() => setShowForm((open) => !open)}
+            className={showForm ? secondaryButton : primaryButton}
+          >
+            {showForm ? "Cancel" : "+ Create Bill"}
+          </button>
+        </PageHeader>
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-lg">
+          <Alert tone="error" onDismiss={() => setError("")}>
             {error}
-            <button onClick={() => setError("")} className="float-right text-red-400 hover:text-red-300">
-              ✕
-            </button>
-          </div>
+          </Alert>
+        )}
+        {notice && (
+          <Alert tone="success" onDismiss={() => setNotice("")}>
+            {notice}
+          </Alert>
         )}
 
-        {/* Create Bill Form */}
         {showForm && (
-          <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
+          <section className="bg-gray-900 rounded-xl border border-gray-800 p-6">
             <h2 className="text-lg font-semibold text-white mb-4">Create New Bill</h2>
             <form onSubmit={handleCreateBill} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className={labelClasses}>Member</label>
+                  <label htmlFor="bill-member" className={labelClasses}>
+                    Member
+                  </label>
                   <select
+                    id="bill-member"
+                    name="memberId"
                     value={formData.memberId}
-                    onChange={(e) => setFormData({ ...formData, memberId: e.target.value })}
+                    onChange={handleChange}
                     className={inputClasses}
                     required
                   >
                     <option value="">Select a member</option>
                     {members.map((m) => (
                       <option key={m._id} value={m._id}>
-                        {m.name}
+                        {m.name} ({m.email})
                       </option>
                     ))}
                   </select>
+                  {members.length === 0 && (
+                    <p className="mt-1 text-xs text-yellow-400">
+                      No members yet. Add one on the Members page first.
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className={labelClasses}>Amount ($)</label>
+                  <label htmlFor="bill-amount" className={labelClasses}>
+                    Amount ($)
+                  </label>
                   <input
+                    id="bill-amount"
+                    name="amount"
                     type="number"
-                    min="0"
+                    min="0.01"
                     step="0.01"
                     value={formData.amount}
-                    onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                    onChange={handleChange}
                     placeholder="Enter amount"
                     className={inputClasses}
                     required
                   />
                 </div>
                 <div>
-                  <label className={labelClasses}>Description</label>
+                  <label htmlFor="bill-description" className={labelClasses}>
+                    Description
+                  </label>
                   <input
+                    id="bill-description"
+                    name="description"
                     type="text"
                     value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    placeholder="Bill description"
+                    onChange={handleChange}
+                    placeholder="e.g., Monthly membership fee"
                     className={inputClasses}
                     required
                   />
                 </div>
                 <div>
-                  <label className={labelClasses}>Due Date</label>
+                  <label htmlFor="bill-due" className={labelClasses}>
+                    Due Date
+                  </label>
                   <input
+                    id="bill-due"
+                    name="dueDate"
                     type="date"
                     value={formData.dueDate}
-                    onChange={(e) => setFormData({ ...formData, dueDate: e.target.value })}
+                    onChange={handleChange}
                     className={inputClasses}
                     required
                   />
                 </div>
                 <div>
-                  <label className={labelClasses}>Payment Method</label>
+                  <label htmlFor="bill-method" className={labelClasses}>
+                    Payment Method
+                  </label>
                   <select
+                    id="bill-method"
+                    name="paymentMethod"
                     value={formData.paymentMethod}
-                    onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value })}
+                    onChange={handleChange}
                     className={inputClasses}
                   >
-                    <option value="cash">Cash</option>
-                    <option value="card">Card</option>
-                    <option value="upi">UPI</option>
-                    <option value="bank_transfer">Bank Transfer</option>
-                    <option value="other">Other</option>
+                    {PAYMENT_METHODS.map((method) => (
+                      <option key={method} value={method}>
+                        {formatLabel(method)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="bill-status" className={labelClasses}>
+                    Status
+                  </label>
+                  <select
+                    id="bill-status"
+                    name="status"
+                    value={formData.status}
+                    onChange={handleChange}
+                    className={inputClasses}
+                  >
+                    <option value="pending">Pending</option>
+                    <option value="paid">Already paid</option>
                   </select>
                 </div>
               </div>
               <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-6 py-2.5 bg-orange-500 text-white rounded-lg hover:bg-orange-600 disabled:opacity-50 transition-colors font-medium flex items-center gap-2"
-                >
-                  {submitting && (
-                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  )}
+                <button type="submit" disabled={submitting} className={primaryButton}>
+                  {submitting && <Spinner />}
                   Create Bill
                 </button>
               </div>
             </form>
-          </div>
+          </section>
         )}
 
-        {/* Table View */}
-        {viewMode === "table" ? (
-          <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-gray-800 bg-gray-900/80">
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Member</th>
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Amount</th>
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Description</th>
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Date</th>
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Due Date</th>
-                    <th className="text-left py-3 px-4 text-gray-400 font-medium">Status</th>
+        <FilterTabs
+          label="Filter bills by status"
+          value={filter}
+          onChange={setFilter}
+          options={FILTERS.map((value) => ({
+            value,
+            label: formatLabel(value),
+            count:
+              value === "all"
+                ? undefined
+                : billsWithStatus.filter((b) => b.status === value).length,
+          }))}
+        />
+
+        {visibleBills.length === 0 ? (
+          <EmptyState
+            icon="💰"
+            title={filter === "all" ? "No bills yet" : `No ${filter} bills`}
+            description={filter === "all" ? "Create your first bill to get started." : undefined}
+          />
+        ) : viewMode === "table" ? (
+          <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-gray-800">
+                  {COLUMNS.map((column) => (
+                    <th
+                      key={column}
+                      scope="col"
+                      className="text-left py-3 px-4 text-gray-400 font-medium whitespace-nowrap"
+                    >
+                      {column}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleBills.map((bill) => (
+                  <tr
+                    key={bill._id}
+                    className="border-b border-gray-800/50 last:border-0 hover:bg-gray-800/30 transition-colors"
+                  >
+                    <td className="py-3 px-4 text-white font-medium">
+                      {getMemberName(bill.memberId)}
+                    </td>
+                    <td className="py-3 px-4 text-gray-300">{formatCurrency(bill.amount)}</td>
+                    <td className="py-3 px-4 text-gray-300">{bill.description}</td>
+                    <td className="py-3 px-4 text-gray-300 whitespace-nowrap">
+                      {formatDate(bill.date)}
+                    </td>
+                    <td className="py-3 px-4 text-gray-300 whitespace-nowrap">
+                      {formatDueDate(bill.dueDate)}
+                    </td>
+                    <td className="py-3 px-4">
+                      <StatusBadge status={bill.status} />
+                    </td>
+                    <td className="py-3 px-4">{renderStatusAction(bill)}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {bills.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="text-center py-12 text-gray-500">
-                        No bills found
-                      </td>
-                    </tr>
-                  ) : (
-                    bills.map((bill) => (
-                      <tr
-                        key={bill._id}
-                        className="border-b border-gray-800/50 hover:bg-gray-800/30 transition-colors"
-                      >
-                        <td className="py-3 px-4 text-white font-medium">
-                          {getMemberName(bill.memberId)}
-                        </td>
-                        <td className="py-3 px-4 text-gray-300">{formatCurrency(bill.amount)}</td>
-                        <td className="py-3 px-4 text-gray-300">{bill.description}</td>
-                        <td className="py-3 px-4 text-gray-300">{formatDate(bill.date)}</td>
-                        <td className="py-3 px-4 text-gray-300">{formatDate(bill.dueDate)}</td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                              bill.status === "paid"
-                                ? "bg-green-500/15 text-green-400"
-                                : bill.status === "overdue"
-                                ? "bg-red-500/15 text-red-400"
-                                : "bg-yellow-500/15 text-yellow-400"
-                            }`}
-                          >
-                            {bill.status.charAt(0).toUpperCase() + bill.status.slice(1)}
-                          </span>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
-          /* Cards View */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {bills.length === 0 ? (
-              <div className="col-span-full text-center py-12 text-gray-500">No bills found</div>
-            ) : (
-              bills.map((bill) => <BillCard key={bill._id} bill={toBillCardData(bill)} />)
-            )}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {visibleBills.map((bill) => (
+              <div key={bill._id} className="space-y-2">
+                <BillCard
+                  bill={{
+                    ...bill,
+                    memberId: getMemberId(bill.memberId),
+                    memberName: getMemberName(bill.memberId),
+                    paymentMethod: formatLabel(bill.paymentMethod),
+                  }}
+                />
+                <div className="flex justify-end">{renderStatusAction(bill)}</div>
+              </div>
+            ))}
           </div>
         )}
       </div>

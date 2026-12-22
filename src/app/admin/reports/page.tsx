@@ -1,384 +1,301 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import {
+  Alert,
+  EmptyState,
+  ErrorState,
+  FilterTabs,
+  LoadingState,
+  PageHeader,
+  Spinner,
+  StatusBadge,
+  secondaryButton,
+} from "@/components/ui";
+import { apiFetch, getErrorMessage } from "@/lib/api";
+import {
+  formatCurrency,
+  formatDate,
+  formatDueDate,
+  formatLabel,
+  getBillStatus,
+  toCsv,
+  type BillStatus,
+} from "@/lib/format";
 
-interface MemberReport {
-  _id: string;
+// Row shapes returned by /api/reports.
+interface MemberRow {
+  id: string;
   name: string;
   email: string;
   phone: string;
   status: string;
   joinDate: string;
-  packageId?: { name?: string } | string;
+  package: string;
 }
 
-interface BillReport {
-  _id: string;
-  memberId: { name?: string } | string;
+interface BillRow {
+  id: string;
+  memberName: string;
   amount: number;
   date: string;
   dueDate: string;
-  status: string;
+  status: BillStatus;
   description: string;
   paymentMethod: string;
 }
 
+type ReportType = "members" | "bills";
+
+interface Report {
+  title: string;
+  columns: string[];
+  /** Column widths in the PDF, in mm (landscape A4 leaves 269mm). */
+  pdfWidths: number[];
+  statusColumn: number;
+  rows: { id: string; cells: string[] }[];
+}
+
+function buildReports(members: MemberRow[], bills: BillRow[]): Record<ReportType, Report> {
+  return {
+    members: {
+      title: "Members Report",
+      columns: ["Name", "Email", "Phone", "Status", "Package", "Join Date"],
+      pdfWidths: [55, 74, 40, 25, 45, 30],
+      statusColumn: 3,
+      rows: members.map((m) => ({
+        id: m.id,
+        cells: [m.name, m.email, m.phone, m.status, m.package, formatDate(m.joinDate)],
+      })),
+    },
+    bills: {
+      title: "Bills Report",
+      columns: ["Member", "Amount", "Description", "Date", "Due Date", "Status", "Payment"],
+      pdfWidths: [50, 30, 74, 30, 30, 22, 33],
+      statusColumn: 5,
+      rows: bills.map((b) => ({
+        id: b.id,
+        cells: [
+          b.memberName,
+          formatCurrency(b.amount),
+          b.description,
+          formatDate(b.date),
+          formatDueDate(b.dueDate),
+          getBillStatus(b),
+          b.paymentMethod === "N/A" ? "N/A" : formatLabel(b.paymentMethod),
+        ],
+      })),
+    },
+  };
+}
+
+function exportCSV(type: ReportType, report: Report) {
+  const csv = toCsv(
+    report.columns,
+    report.rows.map((row) => row.cells)
+  );
+  // The BOM makes Excel read the file as UTF-8.
+  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${type}-report.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function exportPDF(type: ReportType, report: Report) {
+  const { default: jsPDF } = await import("jspdf");
+  const doc = new jsPDF({ orientation: "landscape" });
+  const margin = 14;
+  const lineHeight = 5;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  doc.setFontSize(18);
+  doc.text(report.title, margin, 20);
+  doc.setFontSize(10);
+  doc.setTextColor(100);
+  doc.text(
+    `Generated on ${formatDate(new Date().toISOString())} - ${report.rows.length} records`,
+    margin,
+    27
+  );
+  doc.setTextColor(0);
+  doc.setFontSize(9);
+
+  let y = 38;
+
+  /** Wraps each cell inside its column and returns the height of the row. */
+  function drawRow(lines: string[][]): number {
+    let x = margin;
+    lines.forEach((cell, i) => {
+      doc.text(cell, x, y);
+      x += report.pdfWidths[i];
+    });
+    return Math.max(...lines.map((cell) => cell.length)) * lineHeight + 3;
+  }
+
+  function drawHeader() {
+    doc.setFont("helvetica", "bold");
+    y += drawRow(report.columns.map((column) => [column]));
+    doc.setDrawColor(200);
+    doc.line(margin, y - lineHeight - 0.5, pageWidth - margin, y - lineHeight - 0.5);
+    doc.setFont("helvetica", "normal");
+  }
+
+  drawHeader();
+  report.rows.forEach(({ cells }) => {
+    const lines = cells.map(
+      (cell, i) => doc.splitTextToSize(cell, report.pdfWidths[i] - 3) as string[]
+    );
+    const height = Math.max(...lines.map((cell) => cell.length)) * lineHeight;
+    if (y + height > pageHeight - margin) {
+      doc.addPage();
+      y = 20;
+      drawHeader();
+    }
+    y += drawRow(lines);
+  });
+
+  doc.save(`${type}-report.pdf`);
+}
+
 export default function ReportsPage() {
-  const [membersData, setMembersData] = useState<MemberReport[]>([]);
-  const [billsData, setBillsData] = useState<BillReport[]>([]);
+  const [members, setMembers] = useState<MemberRow[]>([]);
+  const [bills, setBills] = useState<BillRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<"members" | "bills">("members");
+  const [loadError, setLoadError] = useState("");
+  const [exportError, setExportError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [activeTab, setActiveTab] = useState<ReportType>("members");
 
-  useEffect(() => {
-    fetchReports();
-  }, []);
-
-  async function fetchReports() {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
     try {
-      setLoading(true);
-      const [membersRes, billsRes] = await Promise.all([
-        fetch("/api/reports?type=members"),
-        fetch("/api/reports?type=bills"),
+      const [membersData, billsData] = await Promise.all([
+        apiFetch<MemberRow[]>("/api/reports?type=members"),
+        apiFetch<BillRow[]>("/api/reports?type=bills"),
       ]);
-
-      if (!membersRes.ok || !billsRes.ok) throw new Error("Failed to fetch reports");
-
-      const members = await membersRes.json();
-      const bills = await billsRes.json();
-
-      setMembersData(Array.isArray(members) ? members : members.data || members.members || []);
-      setBillsData(Array.isArray(bills) ? bills : bills.data || bills.bills || []);
+      setMembers(membersData);
+      setBills(billsData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      setLoadError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
-  function formatDate(dateStr: string): string {
-    return new Date(dateStr).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  }
+  useEffect(() => {
+    load();
+  }, [load]);
 
-  function formatCurrency(amount: number): string {
-    return "$" + amount.toLocaleString("en-US", { minimumFractionDigits: 2 });
-  }
-
-  function getMemberName(memberId: BillReport["memberId"]): string {
-    if (typeof memberId === "object" && memberId?.name) return memberId.name;
-    return typeof memberId === "string" ? memberId : "Unknown";
-  }
-
-  function getPackageName(pkgId: MemberReport["packageId"]): string {
-    if (typeof pkgId === "object" && pkgId?.name) return pkgId.name;
-    return typeof pkgId === "string" ? pkgId : "N/A";
-  }
-
-  function exportCSV(type: "members" | "bills") {
-    let csvContent = "";
-
-    if (type === "members") {
-      csvContent = "Name,Email,Phone,Status,Package,Join Date\n";
-      membersData.forEach((m) => {
-        csvContent += `"${m.name}","${m.email}","${m.phone}","${m.status}","${getPackageName(m.packageId)}","${formatDate(m.joinDate)}"\n`;
-      });
-    } else {
-      csvContent = "Member,Amount,Description,Date,Due Date,Status,Payment Method\n";
-      billsData.forEach((b) => {
-        csvContent += `"${getMemberName(b.memberId)}","${b.amount}","${b.description}","${formatDate(b.date)}","${formatDate(b.dueDate)}","${b.status}","${b.paymentMethod || "N/A"}"\n`;
-      });
-    }
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${type}-report.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function exportPDF(type: "members" | "bills") {
-    const { default: jsPDF } = await import("jspdf");
-    const doc = new jsPDF();
-
-    const title = type === "members" ? "Members Report" : "Bills Report";
-    doc.setFontSize(18);
-    doc.text(title, 14, 22);
-    doc.setFontSize(10);
-    doc.setTextColor(100);
-    doc.text(`Generated on ${new Date().toLocaleDateString()}`, 14, 30);
-
-    let y = 40;
-    const pageHeight = doc.internal.pageSize.height;
-    const margin = 14;
-    const lineHeight = 8;
-
-    doc.setTextColor(0);
-    doc.setFontSize(9);
-
-    if (type === "members") {
-      // Header
-      doc.setFont("helvetica", "bold");
-      doc.text("Name", margin, y);
-      doc.text("Email", margin + 35, y);
-      doc.text("Phone", margin + 85, y);
-      doc.text("Status", margin + 120, y);
-      doc.text("Join Date", margin + 150, y);
-      y += lineHeight;
-      doc.setDrawColor(200);
-      doc.line(margin, y - 3, 200, y - 3);
-
-      doc.setFont("helvetica", "normal");
-      membersData.forEach((m) => {
-        if (y > pageHeight - 20) {
-          doc.addPage();
-          y = 20;
-        }
-        doc.text(m.name.substring(0, 18), margin, y);
-        doc.text(m.email.substring(0, 25), margin + 35, y);
-        doc.text(m.phone, margin + 85, y);
-        doc.text(m.status, margin + 120, y);
-        doc.text(formatDate(m.joinDate), margin + 150, y);
-        y += lineHeight;
-      });
-    } else {
-      // Header
-      doc.setFont("helvetica", "bold");
-      doc.text("Member", margin, y);
-      doc.text("Amount", margin + 35, y);
-      doc.text("Description", margin + 60, y);
-      doc.text("Date", margin + 110, y);
-      doc.text("Status", margin + 145, y);
-      y += lineHeight;
-      doc.setDrawColor(200);
-      doc.line(margin, y - 3, 200, y - 3);
-
-      doc.setFont("helvetica", "normal");
-      billsData.forEach((b) => {
-        if (y > pageHeight - 20) {
-          doc.addPage();
-          y = 20;
-        }
-        doc.text(getMemberName(b.memberId).substring(0, 18), margin, y);
-        doc.text(formatCurrency(b.amount), margin + 35, y);
-        doc.text(b.description.substring(0, 25), margin + 60, y);
-        doc.text(formatDate(b.date), margin + 110, y);
-        doc.text(b.status, margin + 145, y);
-        y += lineHeight;
-      });
-    }
-
-    doc.save(`${type}-report.pdf`);
-  }
-
-  if (loading) {
+  if (loading || loadError) {
     return (
       <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="w-8 h-8 border-4 border-orange-500/30 border-t-orange-500 rounded-full animate-spin" />
-        </div>
+        {loading ? (
+          <LoadingState label="Loading reports..." />
+        ) : (
+          <ErrorState message={loadError} onRetry={load} />
+        )}
       </DashboardLayout>
     );
+  }
+
+  const report = buildReports(members, bills)[activeTab];
+  const isEmpty = report.rows.length === 0;
+
+  async function handleExport(format: "csv" | "pdf") {
+    setExportError("");
+    setExporting(true);
+    try {
+      if (format === "csv") exportCSV(activeTab, report);
+      else await exportPDF(activeTab, report);
+    } catch {
+      setExportError("The report could not be exported. Please try again.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Reports</h1>
-          <p className="text-gray-400 mt-1">View and export gym reports</p>
-        </div>
-
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-lg">
-            {error}
-            <button onClick={() => setError("")} className="float-right text-red-400 hover:text-red-300">
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Tabs */}
-        <div className="flex bg-gray-800 rounded-lg p-1 w-fit">
+        <PageHeader title="Reports" description="View and export gym reports">
           <button
-            onClick={() => setActiveTab("members")}
-            className={`px-4 py-2 text-sm rounded-md transition-colors ${
-              activeTab === "members"
-                ? "bg-orange-500 text-white"
-                : "text-gray-400 hover:text-white"
-            }`}
+            type="button"
+            onClick={() => handleExport("csv")}
+            disabled={isEmpty || exporting}
+            className={secondaryButton}
           >
-            Members Report
+            Export CSV
           </button>
           <button
-            onClick={() => setActiveTab("bills")}
-            className={`px-4 py-2 text-sm rounded-md transition-colors ${
-              activeTab === "bills"
-                ? "bg-orange-500 text-white"
-                : "text-gray-400 hover:text-white"
-            }`}
+            type="button"
+            onClick={() => handleExport("pdf")}
+            disabled={isEmpty || exporting}
+            className={secondaryButton}
           >
-            Bills Report
+            {exporting && <Spinner />}
+            Export PDF
           </button>
-        </div>
+        </PageHeader>
 
-        {/* Members Report */}
-        {activeTab === "members" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">
-                Members Report ({membersData.length} records)
-              </h2>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => exportCSV("members")}
-                  className="px-4 py-2 bg-green-600/20 text-green-400 border border-green-600/30 rounded-lg hover:bg-green-600/30 transition-colors text-sm font-medium"
-                >
-                  Export CSV
-                </button>
-                <button
-                  onClick={() => exportPDF("members")}
-                  className="px-4 py-2 bg-blue-600/20 text-blue-400 border border-blue-600/30 rounded-lg hover:bg-blue-600/30 transition-colors text-sm font-medium"
-                >
-                  Export PDF
-                </button>
-              </div>
-            </div>
-            <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-gray-800 bg-gray-900/80">
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Name</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Email</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Phone</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Status</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Package</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Join Date</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {membersData.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="text-center py-12 text-gray-500">
-                          No member data available
-                        </td>
-                      </tr>
-                    ) : (
-                      membersData.map((member) => (
-                        <tr
-                          key={member._id}
-                          className="border-b border-gray-800/50 hover:bg-gray-800/30 transition-colors"
-                        >
-                          <td className="py-3 px-4 text-white">{member.name}</td>
-                          <td className="py-3 px-4 text-gray-300">{member.email}</td>
-                          <td className="py-3 px-4 text-gray-300">{member.phone}</td>
-                          <td className="py-3 px-4">
-                            <span
-                              className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                                member.status === "active"
-                                  ? "bg-green-500/15 text-green-400"
-                                  : member.status === "expired"
-                                  ? "bg-red-500/15 text-red-400"
-                                  : "bg-gray-500/15 text-gray-400"
-                              }`}
-                            >
-                              {member.status}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-gray-300">{getPackageName(member.packageId)}</td>
-                          <td className="py-3 px-4 text-gray-300">{formatDate(member.joinDate)}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+        {exportError && (
+          <Alert tone="error" onDismiss={() => setExportError("")}>
+            {exportError}
+          </Alert>
         )}
 
-        {/* Bills Report */}
-        {activeTab === "bills" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">
-                Bills Report ({billsData.length} records)
-              </h2>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => exportCSV("bills")}
-                  className="px-4 py-2 bg-green-600/20 text-green-400 border border-green-600/30 rounded-lg hover:bg-green-600/30 transition-colors text-sm font-medium"
-                >
-                  Export CSV
-                </button>
-                <button
-                  onClick={() => exportPDF("bills")}
-                  className="px-4 py-2 bg-blue-600/20 text-blue-400 border border-blue-600/30 rounded-lg hover:bg-blue-600/30 transition-colors text-sm font-medium"
-                >
-                  Export PDF
-                </button>
-              </div>
-            </div>
-            <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-gray-800 bg-gray-900/80">
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Member</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Amount</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Description</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Date</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Due Date</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Status</th>
-                      <th className="text-left py-3 px-4 text-gray-400 font-medium">Payment</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {billsData.length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="text-center py-12 text-gray-500">
-                          No bill data available
-                        </td>
-                      </tr>
-                    ) : (
-                      billsData.map((bill) => (
-                        <tr
-                          key={bill._id}
-                          className="border-b border-gray-800/50 hover:bg-gray-800/30 transition-colors"
-                        >
-                          <td className="py-3 px-4 text-white">{getMemberName(bill.memberId)}</td>
-                          <td className="py-3 px-4 text-gray-300">{formatCurrency(bill.amount)}</td>
-                          <td className="py-3 px-4 text-gray-300">{bill.description}</td>
-                          <td className="py-3 px-4 text-gray-300">{formatDate(bill.date)}</td>
-                          <td className="py-3 px-4 text-gray-300">{formatDate(bill.dueDate)}</td>
-                          <td className="py-3 px-4">
-                            <span
-                              className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                                bill.status === "paid"
-                                  ? "bg-green-500/15 text-green-400"
-                                  : bill.status === "overdue"
-                                  ? "bg-red-500/15 text-red-400"
-                                  : "bg-yellow-500/15 text-yellow-400"
-                              }`}
-                            >
-                              {bill.status}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-gray-300">{bill.paymentMethod || "N/A"}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+        <FilterTabs
+          label="Report type"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { value: "members", label: "Members Report", count: members.length },
+            { value: "bills", label: "Bills Report", count: bills.length },
+          ]}
+        />
+
+        {isEmpty ? (
+          <EmptyState icon="📈" title={`No ${activeTab} to report yet`} />
+        ) : (
+          <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-x-auto">
+            <table className="w-full text-sm">
+              <caption className="sr-only">{report.title}</caption>
+              <thead>
+                <tr className="border-b border-gray-800">
+                  {report.columns.map((column) => (
+                    <th
+                      key={column}
+                      scope="col"
+                      className="text-left py-3 px-4 text-gray-400 font-medium whitespace-nowrap"
+                    >
+                      {column}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {report.rows.map((row) => (
+                  <tr
+                    key={row.id}
+                    className="border-b border-gray-800/50 last:border-0 hover:bg-gray-800/30 transition-colors"
+                  >
+                    {row.cells.map((cell, i) => (
+                      <td
+                        key={report.columns[i]}
+                        className={`py-3 px-4 ${i === 0 ? "text-white font-medium" : "text-gray-300"}`}
+                      >
+                        {i === report.statusColumn ? <StatusBadge status={cell} /> : cell}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

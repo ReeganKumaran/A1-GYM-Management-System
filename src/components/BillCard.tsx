@@ -1,5 +1,8 @@
+import { formatCurrency, formatDate, formatDueDate } from "@/lib/format";
+
 interface Bill {
   memberId: string;
+  memberName?: string;
   amount: number;
   date: string;
   dueDate: string;
@@ -18,12 +21,13 @@ const statusStyles: Record<string, { bg: string; text: string }> = {
   overdue: { bg: "bg-red-500/15", text: "text-red-400" },
 };
 
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex justify-between gap-4">
+      <dt className="text-gray-400 shrink-0">{label}</dt>
+      <dd className="text-gray-200 text-right break-all">{children}</dd>
+    </div>
+  );
 }
 
 export default function BillCard({ bill }: BillCardProps) {
@@ -31,40 +35,27 @@ export default function BillCard({ bill }: BillCardProps) {
 
   return (
     <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-5 shadow-sm hover:shadow-md transition-shadow">
-      <div className="flex items-start justify-between mb-4">
-        <div>
-          <p className="text-sm text-gray-400">{bill.description}</p>
-          <p className="mt-1 text-2xl font-bold text-white">
-            ${bill.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}
-          </p>
+      <div className="flex items-start justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <p className="text-sm text-gray-400 break-words">{bill.description}</p>
+          <p className="mt-1 text-2xl font-bold text-white">{formatCurrency(bill.amount)}</p>
         </div>
         <span
-          className={`px-2.5 py-1 rounded-full text-xs font-semibold ${status.bg} ${status.text} border border-current/20`}
+          className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${status.bg} ${status.text}`}
         >
           {bill.status.charAt(0).toUpperCase() + bill.status.slice(1)}
         </span>
       </div>
 
-      <div className="space-y-2 text-sm">
-        <div className="flex justify-between">
-          <span className="text-gray-500">Bill Date</span>
-          <span className="text-gray-300">{formatDate(bill.date)}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-500">Due Date</span>
-          <span className="text-gray-300">{formatDate(bill.dueDate)}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-500">Payment Method</span>
-          <span className="text-gray-300">{bill.paymentMethod}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-500">Member ID</span>
-          <span className="text-gray-300 font-mono text-xs">
-            {bill.memberId}
-          </span>
-        </div>
-      </div>
+      <dl className="space-y-2 text-sm">
+        {bill.memberName && <Row label="Member">{bill.memberName}</Row>}
+        <Row label="Bill Date">{formatDate(bill.date)}</Row>
+        <Row label="Due Date">{formatDueDate(bill.dueDate)}</Row>
+        <Row label="Payment Method">{bill.paymentMethod}</Row>
+        <Row label="Member ID">
+          <span className="font-mono text-xs">{bill.memberId}</span>
+        </Row>
+      </dl>
     </div>
   );
 }

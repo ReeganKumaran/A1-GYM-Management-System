@@ -48,19 +48,18 @@ export default function DashboardCard({
 
   return (
     <div
-      className={`rounded-xl border ${colors.border} ${colors.bg} p-6 shadow-sm hover:shadow-md transition-shadow`}
+      className={`rounded-xl border ${colors.border} ${colors.bg} p-5 shadow-sm hover:shadow-md transition-shadow`}
     >
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-sm font-medium text-gray-400">{title}</p>
-          <p className="mt-2 text-3xl font-bold text-white">{value}</p>
-        </div>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium text-gray-300">{title}</p>
         <div
-          className={`flex items-center justify-center w-12 h-12 rounded-lg ${colors.bg} ${colors.text}`}
+          aria-hidden="true"
+          className={`flex shrink-0 items-center justify-center w-10 h-10 rounded-lg ${colors.bg} ${colors.text}`}
         >
-          <span className="text-2xl">{icon}</span>
+          <span className="text-xl">{icon}</span>
         </div>
       </div>
+      <p className="mt-3 text-2xl font-bold text-white break-words">{value}</p>
     </div>
   );
 }

@@ -9,7 +9,7 @@ A full-stack gym management web application built with Next.js 14 that replaces 
 ### Admin
 - Secure login with role-based access control
 - Add, update, and delete gym members
-- Create and manage billing records
+- Create billing records, filter them by status, and mark them as paid or unpaid (pending bills past their due date show as overdue)
 - Assign fee packages to members
 - Send monthly notifications to members
 - Export reports in CSV and PDF formats
@@ -25,6 +25,7 @@ A full-stack gym management web application built with Next.js 14 that replaces 
 - Register and login to browse gym offerings
 - View personal account details
 - Search and browse records including fee packages, supplements, and diet plans
+- View notifications sent by the admin
 
 ---
 
@@ -86,23 +87,36 @@ gym-management-system/
 │   │   ├── user/
 │   │   │   ├── dashboard/page.tsx
 │   │   │   ├── details/page.tsx
+│   │   │   ├── notifications/page.tsx
 │   │   │   └── search/page.tsx
 │   │   ├── globals.css
 │   │   ├── layout.tsx
 │   │   └── page.tsx
 │   ├── components/
+│   │   ├── AuthCard.tsx
 │   │   ├── BillCard.tsx
+│   │   ├── CatalogCards.tsx
 │   │   ├── DashboardCard.tsx
 │   │   ├── DashboardLayout.tsx
 │   │   ├── MemberForm.tsx
+│   │   ├── navLinks.ts
 │   │   ├── Navbar.tsx
 │   │   ├── NotificationCard.tsx
+│   │   ├── NotificationsFeed.tsx
+│   │   ├── PasswordInput.tsx
+│   │   ├── QuickLink.tsx
 │   │   ├── SearchBar.tsx
 │   │   ├── SessionWrapper.tsx
-│   │   └── Sidebar.tsx
+│   │   ├── Sidebar.tsx
+│   │   └── ui.tsx
 │   ├── lib/
+│   │   ├── api.ts
+│   │   ├── apiAuth.ts
 │   │   ├── auth.ts
-│   │   └── mongodb.ts
+│   │   ├── format.ts
+│   │   ├── mongodb.ts
+│   │   ├── receipt.ts
+│   │   └── useCatalog.ts
 │   ├── middleware.ts
 │   └── models/
 │       ├── Bill.ts
@@ -227,6 +241,7 @@ Members are created by the admin through the dashboard. Each new member receives
 | `DELETE` | `/api/members/[id]`         | Delete a specific member by ID           |
 | `GET`    | `/api/bills`                | Retrieve all bills (or filter by member) |
 | `POST`   | `/api/bills`                | Create a new bill                        |
+| `PUT`    | `/api/bills?id=`            | Update a bill's payment status           |
 | `GET`    | `/api/packages`             | Retrieve all fee packages                |
 | `POST`   | `/api/packages`             | Create a new fee package                 |
 | `GET`    | `/api/notifications`        | Retrieve all notifications               |
@@ -240,6 +255,8 @@ Members are created by the admin through the dashboard. Each new member receives
 | `PUT`    | `/api/diet`                 | Update a diet plan                       |
 | `DELETE` | `/api/diet`                 | Delete a diet plan                       |
 | `GET`    | `/api/reports`              | Export reports (CSV/PDF)                 |
+
+Read access to packages, supplements, and diet plans is public. Notifications require a signed-in user, members can only read their own profile and bills, and everything else (including all create, update, and delete requests) requires an admin session.
 
 ---
 

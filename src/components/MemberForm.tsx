@@ -1,13 +1,15 @@
 "use client";
 
 import { useState, FormEvent } from "react";
+import { getErrorMessage } from "@/lib/api";
+import { Alert, Spinner, inputClasses, labelClasses, primaryButton } from "./ui";
 
 interface Package {
   _id: string;
   name: string;
 }
 
-interface MemberData {
+export interface MemberFormData {
   name: string;
   email: string;
   phone: string;
@@ -18,17 +20,16 @@ interface MemberData {
 }
 
 interface MemberFormProps {
-  initialData?: Partial<MemberData>;
-  onSubmit: (data: MemberData) => Promise<void> | void;
+  initialData?: Partial<MemberFormData>;
+  onSubmit: (data: MemberFormData) => Promise<void> | void;
   packages: Package[];
 }
 
-export default function MemberForm({
-  initialData,
-  onSubmit,
-  packages,
-}: MemberFormProps) {
-  const [formData, setFormData] = useState<MemberData>({
+type Errors = Partial<Record<keyof MemberFormData, string>>;
+
+export default function MemberForm({ initialData, onSubmit, packages }: MemberFormProps) {
+  const isEdit = !!initialData;
+  const [formData, setFormData] = useState<MemberFormData>({
     name: initialData?.name || "",
     email: initialData?.email || "",
     phone: initialData?.phone || "",
@@ -38,30 +39,30 @@ export default function MemberForm({
     status: initialData?.status || "active",
   });
 
-  const [errors, setErrors] = useState<Partial<Record<keyof MemberData, string>>>({});
+  const [errors, setErrors] = useState<Errors>({});
+  const [submitError, setSubmitError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  function validate(): boolean {
-    const newErrors: Partial<Record<keyof MemberData, string>> = {};
+  function validate(): Errors {
+    const newErrors: Errors = {};
 
     if (!formData.name.trim()) newErrors.name = "Name is required";
     if (!formData.email.trim()) {
       newErrors.email = "Email is required";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
       newErrors.email = "Invalid email format";
     }
     if (!formData.phone.trim()) {
       newErrors.phone = "Phone is required";
-    } else if (!/^\d{10,15}$/.test(formData.phone.replace(/[\s\-()]/g, ""))) {
-      newErrors.phone = "Invalid phone number";
+    } else if (!/^\+?\d{10,15}$/.test(formData.phone.replace(/[\s\-().]/g, ""))) {
+      newErrors.phone = "Enter a valid phone number (10 to 15 digits)";
     }
-    if (!formData.address.trim()) newErrors.address = "Address is required";
     if (!formData.emergencyContact.trim())
       newErrors.emergencyContact = "Emergency contact is required";
     if (!formData.packageId) newErrors.packageId = "Package is required";
+    if (!formData.address.trim()) newErrors.address = "Address is required";
 
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    return newErrors;
   }
 
   function handleChange(
@@ -69,113 +70,107 @@ export default function MemberForm({
   ) {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
-    if (errors[name as keyof MemberData]) {
+    if (errors[name as keyof MemberFormData]) {
       setErrors((prev) => ({ ...prev, [name]: undefined }));
     }
   }
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!validate()) return;
+    setSubmitError("");
+
+    const newErrors = validate();
+    setErrors(newErrors);
+    const firstInvalid = Object.keys(newErrors)[0];
+    if (firstInvalid) {
+      e.currentTarget.querySelector<HTMLElement>(`[name="${firstInvalid}"]`)?.focus();
+      return;
+    }
 
     setLoading(true);
     try {
       await onSubmit(formData);
+    } catch (err) {
+      setSubmitError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
   }
 
-  const inputClasses =
-    "w-full px-4 py-2.5 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500 transition-colors";
-  const labelClasses = "block text-sm font-medium text-gray-300 mb-1.5";
-  const errorClasses = "mt-1 text-xs text-red-400";
+  /** Shared props that tie a control to its label, value and error message. */
+  function field(name: keyof MemberFormData) {
+    return {
+      id: name,
+      name,
+      value: formData[name],
+      onChange: handleChange,
+      className: inputClasses,
+      "aria-invalid": errors[name] ? true : undefined,
+      "aria-describedby": errors[name] ? `${name}-error` : undefined,
+    };
+  }
+
+  function renderError(name: keyof MemberFormData) {
+    if (!errors[name]) return null;
+    return (
+      <p id={`${name}-error`} className="mt-1 text-xs text-red-400">
+        {errors[name]}
+      </p>
+    );
+  }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
+    <form onSubmit={handleSubmit} noValidate className="space-y-5">
+      {submitError && <Alert tone="error">{submitError}</Alert>}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* Name */}
         <div>
           <label htmlFor="name" className={labelClasses}>
             Full Name
           </label>
-          <input
-            id="name"
-            name="name"
-            type="text"
-            value={formData.name}
-            onChange={handleChange}
-            placeholder="Enter full name"
-            className={inputClasses}
-          />
-          {errors.name && <p className={errorClasses}>{errors.name}</p>}
+          <input {...field("name")} type="text" placeholder="Enter full name" />
+          {renderError("name")}
         </div>
 
-        {/* Email */}
         <div>
           <label htmlFor="email" className={labelClasses}>
             Email
           </label>
           <input
-            id="email"
-            name="email"
+            {...field("email")}
             type="email"
-            value={formData.email}
-            onChange={handleChange}
             placeholder="Enter email address"
-            className={inputClasses}
+            disabled={isEdit}
           />
-          {errors.email && <p className={errorClasses}>{errors.email}</p>}
+          {isEdit && (
+            <p className="mt-1 text-xs text-gray-400">
+              The email is the member&apos;s login and cannot be changed.
+            </p>
+          )}
+          {renderError("email")}
         </div>
 
-        {/* Phone */}
         <div>
           <label htmlFor="phone" className={labelClasses}>
             Phone
           </label>
-          <input
-            id="phone"
-            name="phone"
-            type="tel"
-            value={formData.phone}
-            onChange={handleChange}
-            placeholder="Enter phone number"
-            className={inputClasses}
-          />
-          {errors.phone && <p className={errorClasses}>{errors.phone}</p>}
+          <input {...field("phone")} type="tel" placeholder="Enter phone number" />
+          {renderError("phone")}
         </div>
 
-        {/* Emergency Contact */}
         <div>
           <label htmlFor="emergencyContact" className={labelClasses}>
             Emergency Contact
           </label>
-          <input
-            id="emergencyContact"
-            name="emergencyContact"
-            type="text"
-            value={formData.emergencyContact}
-            onChange={handleChange}
-            placeholder="Enter emergency contact"
-            className={inputClasses}
-          />
-          {errors.emergencyContact && (
-            <p className={errorClasses}>{errors.emergencyContact}</p>
-          )}
+          <input {...field("emergencyContact")} type="text" placeholder="Name and phone number" />
+          {renderError("emergencyContact")}
         </div>
 
-        {/* Package */}
         <div>
           <label htmlFor="packageId" className={labelClasses}>
             Package
           </label>
-          <select
-            id="packageId"
-            name="packageId"
-            value={formData.packageId}
-            onChange={handleChange}
-            className={inputClasses}
-          >
+          <select {...field("packageId")}>
             <option value="">Select a package</option>
             {packages.map((pkg) => (
               <option key={pkg._id} value={pkg._id}>
@@ -183,56 +178,38 @@ export default function MemberForm({
               </option>
             ))}
           </select>
-          {errors.packageId && <p className={errorClasses}>{errors.packageId}</p>}
+          {packages.length === 0 && (
+            <p className="mt-1 text-xs text-yellow-400">
+              No packages yet. Create one on the Packages page first.
+            </p>
+          )}
+          {renderError("packageId")}
         </div>
 
-        {/* Status */}
         <div>
           <label htmlFor="status" className={labelClasses}>
             Status
           </label>
-          <select
-            id="status"
-            name="status"
-            value={formData.status}
-            onChange={handleChange}
-            className={inputClasses}
-          >
+          <select {...field("status")}>
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
-            <option value="suspended">Suspended</option>
+            <option value="expired">Expired</option>
           </select>
         </div>
       </div>
 
-      {/* Address (full width) */}
       <div>
         <label htmlFor="address" className={labelClasses}>
           Address
         </label>
-        <textarea
-          id="address"
-          name="address"
-          value={formData.address}
-          onChange={handleChange}
-          placeholder="Enter full address"
-          rows={3}
-          className={inputClasses}
-        />
-        {errors.address && <p className={errorClasses}>{errors.address}</p>}
+        <textarea {...field("address")} placeholder="Enter full address" rows={3} />
+        {renderError("address")}
       </div>
 
-      {/* Submit */}
       <div className="flex justify-end pt-2">
-        <button
-          type="submit"
-          disabled={loading}
-          className="px-6 py-2.5 rounded-lg bg-orange-500 text-white font-medium hover:bg-orange-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
-        >
-          {loading && (
-            <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          )}
-          {initialData ? "Update Member" : "Add Member"}
+        <button type="submit" disabled={loading} className={primaryButton}>
+          {loading && <Spinner />}
+          {isEdit ? "Update Member" : "Add Member"}
         </button>
       </div>
     </form>

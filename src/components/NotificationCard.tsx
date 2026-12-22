@@ -1,3 +1,5 @@
+import { formatDate } from "@/lib/format";
+
 interface Notification {
   title: string;
   message: string;
@@ -24,14 +26,6 @@ const typeStyles: Record<string, { bg: string; text: string; label: string }> = 
     label: "Announcement",
   },
 };
-
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
 
 function timeAgo(dateStr: string): string {
   const seconds = Math.floor(
@@ -65,7 +59,7 @@ export default function NotificationCard({
             {timeAgo(notification.date)}
           </span>
         </div>
-        <span className="text-xs text-gray-600 bg-gray-800 px-2 py-0.5 rounded">
+        <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded">
           {notification.targetRole}
         </span>
       </div>
@@ -73,7 +67,7 @@ export default function NotificationCard({
       <h3 className="text-base font-semibold text-white mb-1">
         {notification.title}
       </h3>
-      <p className="text-sm text-gray-400 leading-relaxed">
+      <p className="text-sm text-gray-300 leading-relaxed whitespace-pre-line break-words">
         {notification.message}
       </p>
 
